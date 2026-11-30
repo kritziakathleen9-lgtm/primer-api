@@ -1,11 +1,11 @@
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import os
-
 import psycopg
 from dotenv import load_dotenv
 from psycopg.rows import dict_row
 from fastapi.middleware.cors import CORSMiddleware
+from psycopg import errors
 
 load_dotenv()
 
@@ -29,6 +29,12 @@ class Album(BaseModel):
     titulo: str
     artista: str
     anio: int
+
+class Resena(BaseModel):
+    oyente_id: int
+    album_id: int
+    estrellas: int = Field(ge=1, le=5)
+    comentario: str | None = None
 
 @app.get("/")
 def inicio():
@@ -77,3 +83,58 @@ def borrar(id: int):
     if borrado is None:
         raise HTTPException(status_code=404, detail="Ese álbum no existe")
     return {"mensaje": "Álbum borrado"}
+
+@app.get("/albums/{id}/resenas")
+def resenas_de_album(id: int):
+    with conectar() as conn:
+        album = conn.execute(
+            "SELECT id FROM albums WHERE id = %s", (id,)
+        ).fetchone()
+        if album is None:
+            raise HTTPException(status_code=404, detail="Ese álbum no existe")
+        return conn.execute(
+            """
+            SELECT resenas.id, oyentes.nombre AS oyente, resenas.estrellas, resenas.comentario
+            FROM resenas
+            JOIN oyentes ON oyentes.id = resenas.oyente_id
+            WHERE resenas.album_id = %s
+            ORDER BY resenas.id
+            """,
+            (id,),
+        ).fetchall()
+
+@app.get("/oyentes/{id}/resenas")
+def resenas_de_oyente(id: int):
+    with conectar() as conn:
+        oyente = conn.execute(
+            "SELECT id FROM oyentes WHERE id = %s", (id,)
+        ).fetchone()
+        if oyente is None:
+            raise HTTPException(status_code=404, detail="Ese oyente no existe")
+        return conn.execute(
+            """
+            SELECT resenas.id, albums.titulo, albums.artista, resenas.estrellas
+            FROM resenas
+            JOIN albums ON albums.id = resenas.album_id
+            WHERE resenas.oyente_id = %s
+            ORDER BY resenas.id
+            """,
+            (id,),
+        ).fetchall()
+
+@app.post("/resenas")
+def agregar_resena(resena: Resena):
+    try:
+        with conectar() as conn:
+            return conn.execute(
+                """
+                INSERT INTO resenas (oyente_id, album_id, estrellas, comentario)
+                VALUES (%s, %s, %s, %s)
+                RETURNING *
+                """,
+                (resena.oyente_id, resena.album_id, resena.estrellas, resena.comentario),
+            ).fetchone()
+    except errors.ForeignKeyViolation:
+        raise HTTPException(status_code=404, detail="Ese oyente o ese álbum no existe")
+    except errors.UniqueViolation:
+        raise HTTPException(status_code=409, detail="Esta persona ya reseñó ese álbum")
